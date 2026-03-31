@@ -374,8 +374,28 @@ def patch_Gemma3Attention():
         value_states_fp32 = value_states_fp16.view(kv_hidden_shape).to(torch.float32).transpose(1, 2) # V for attention also fp32
 
         # 3. Normalization (q_norm, k_norm are RMSNorms)
-        query_norm_out_fp16 = q_norm(query_states_fp32) # self.q_norm doesn't use auto compiler
-        key_norm_out_fp16   = k_norm(key_states_fp32) # self.q_norm doesn't use auto compiler
+        def _rmsnorm_fp16_output(x_fp32, weight, eps):
+            variance = x_fp32.pow(2).mean(-1, keepdim=True)
+            hidden_states_fp32 = x_fp32 * torch.rsqrt(variance + eps)
+            output_fp32 = hidden_states_fp32 * (1.0 + weight.to(torch.float32))
+        
+            fp16_max = torch.finfo(torch.float16).max
+            fp16_min = torch.finfo(torch.float16).min
+            output_fp32 = torch.clamp(output_fp32, min=fp16_min, max=fp16_max)
+        
+            return output_fp32.to(torch.float16)
+        
+        query_norm_out_fp16 = _rmsnorm_fp16_output(
+            query_states_fp32,
+            q_norm.weight,
+            getattr(q_norm, "eps", getattr(q_norm, "variance_epsilon", 1e-6)),
+        )
+        
+        key_norm_out_fp16 = _rmsnorm_fp16_output(
+            key_states_fp32,
+            k_norm.weight,
+            getattr(k_norm, "eps", getattr(k_norm, "variance_epsilon", 1e-6)),
+        )
 
         query_states_fp32 = query_norm_out_fp16.to(torch.float32)
         key_states_fp32   = key_norm_out_fp16.to(torch.float32)
